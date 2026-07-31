@@ -11,9 +11,8 @@ router.get('/applications', async (req, res) => {
   try {
     const result = await pool.query(
       `SELECT a.id, a.status, a.location_sharing_enabled, a.last_lat, a.last_lng,
-              a.last_location_at, a.picked_up_at, a.created_at,
+              a.last_accuracy_m, a.last_location_at, a.picked_up_at, a.created_at,
               a.document_filename, a.document_uploaded_at,
-              a.admin_message, a.admin_message_at,
               u.id AS user_id, u.full_name, u.email,
               j.id AS job_id, j.title, j.company
        FROM applications a
@@ -116,21 +115,38 @@ router.post('/applications/:id/verify', async (req, res) => {
   }
 });
 
-// POST /api/admin/applications/:id/message  { message }
-// Sends a free-text message to the candidate, visible in their "My applications" list.
-router.post('/applications/:id/message', async (req, res) => {
-  const { message } = req.body || {};
-  if (!message || !message.trim()) return res.status(400).json({ error: 'message is required' });
-
+// GET /api/admin/applications/:id/messages
+router.get('/applications/:id/messages', async (req, res) => {
   try {
     const result = await pool.query(
-      `UPDATE applications SET admin_message = $1, admin_message_at = now()
-       WHERE id = $2 RETURNING *`,
-      [message.trim(), req.params.id]
+      `SELECT * FROM application_messages WHERE application_id = $1 ORDER BY created_at ASC`,
+      [req.params.id]
     );
-    if (!result.rows[0]) return res.status(404).json({ error: 'Application not found' });
+    res.json({ messages: result.rows });
+  } catch (err) {
+    console.error('Load thread error:', err);
+    res.status(500).json({ error: 'Something went wrong loading messages' });
+  }
+});
 
-    res.json({ application: result.rows[0] });
+// POST /api/admin/applications/:id/messages  { body }
+// Sends a message to the candidate, visible in their "My applications" list.
+router.post('/applications/:id/messages', async (req, res) => {
+  const { body } = req.body || {};
+  if (!body || !body.trim()) return res.status(400).json({ error: 'body is required' });
+
+  try {
+    const appCheck = await pool.query('SELECT id FROM applications WHERE id = $1', [req.params.id]);
+    if (!appCheck.rows[0]) return res.status(404).json({ error: 'Application not found' });
+
+    const senderName = req.user.email || 'Employer';
+    const result = await pool.query(
+      `INSERT INTO application_messages (application_id, sender_role, sender_name, body)
+       VALUES ($1, 'admin', $2, $3) RETURNING *`,
+      [req.params.id, senderName, body.trim()]
+    );
+
+    res.status(201).json({ message: result.rows[0] });
   } catch (err) {
     console.error('Send message error:', err);
     res.status(500).json({ error: 'Something went wrong sending the message' });
